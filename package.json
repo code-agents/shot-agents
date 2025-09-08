@@ -1,0 +1,44 @@
+{
+  "name": "shot-agents",
+  "version": "2.0.0",
+  "description": "Parallel AI agent runner with Jujutsu VCS, tmux sessions, and MCP support",
+  "main": "shot.ts",
+  "type": "module",
+  "scripts": {
+    "start": "bun run shot.ts",
+    "parallel": "bun run shot-parallel.ts",
+    "install-global": "bun link",
+    "uninstall-global": "bun unlink"
+  },
+  "bin": {
+    "shot": "./shot.ts",
+    "shot-parallel": "./shot-parallel.ts"
+  },
+  "dependencies": {
+    "@types/bun": "latest"
+  },
+  "devDependencies": {
+    "bun-types": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5.0.0"
+  },
+  "engines": {
+    "bun": ">=1.0.0"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "claude",
+    "codex",
+    "ampcode",
+    "warp",
+    "mcp",
+    "jujutsu",
+    "tmux",
+    "parallel",
+    "cli"
+  ],
+  "author": "",
+  "license": "MIT"
+}
