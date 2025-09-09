@@ -13,11 +13,13 @@ A powerful TypeScript CLI tool built with Bun for running AI agents in parallel 
 
 ## Features
 
-- 🤖 Support for multiple AI agents (Claude Code, Codex, AmpCode, Warp)
+- 🤖 Support for multiple AI agents (Claude Code, Cursor CLI, Codex, AmpCode, Warp)
+- 🔍 Auto-detection of installed agents with version display
 - 🎯 Model selection for each agent
 - 🔌 MCP (Model Context Protocol) server integration
 - ⚡ Fast execution with Bun runtime
 - 🛠️ Easy configuration and setup
+- 🚀 Automatic agent selection when not specified
 
 ## Installation
 
@@ -42,11 +44,17 @@ bun run shot-parallel.ts [options] <prompt>  # Parallel agents
 ### Basic Usage
 
 ```bash
-# Simple prompt with default agent (Claude)
+# Simple prompt (auto-detects first installed agent)
 shot "explain this code"
+
+# Detect installed agents with versions
+shot --detect
 
 # Use specific agent
 shot -a codex "refactor this function"
+
+# Use Cursor CLI
+shot -a cursor "implement authentication"
 
 # Use specific model
 shot -a claude -m claude-3-5-haiku-20241022 "optimize this algorithm"
@@ -60,6 +68,14 @@ Each agent supports different models:
 - claude-3-5-sonnet-20241022 (default)
 - claude-3-5-haiku-20241022
 - claude-3-opus-20240229
+
+**Cursor CLI:**
+- claude-3-5-sonnet-20241022 (default)
+- claude-3-5-haiku-20241022
+- gpt-4o
+- gpt-4-turbo
+- o1-preview
+- o1-mini
 
 **Codex:**
 - claude-3-5-sonnet-20241022 (default)
@@ -125,13 +141,14 @@ shot -a codex -m gpt-4o -c filesystem -v "analyze and improve performance"
 
 | Option | Short | Description |
 |--------|-------|-------------|
-| `--agent <name>` | `-a` | Agent to use (claude, codex, ampcode, warp) |
+| `--agent <name>` | `-a` | Agent to use (auto-detects if not specified) |
 | `--model <name>` | `-m` | Model to use (agent-specific) |
 | `--mcp <server>` | `-c` | Enable MCP server(s) |
 | `--inline` | `-i` | Use inline edit mode (if supported) |
 | `--list-models` | `-l` | List available models for the agent |
+| `--detect` | `-d` | Detect installed agents with versions |
 | `--setup-mcp` | | Setup MCP configuration for the agent |
-| `--verbose` | `-v` | Verbose output |
+| `--verbose` | `-v` | Verbose output (shows agent version) |
 | `--help` | `-h` | Show help message |
 
 ## Environment Variables

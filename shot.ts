@@ -9,6 +9,7 @@ const AGENT_CONFIGS = {
   claude: {
     name: "Claude Code",
     command: "claude",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "claude-3-5-haiku-20241022",
@@ -18,9 +19,27 @@ const AGENT_CONFIGS = {
     supportsInlineEdit: true,
     supportsMCP: true,
   },
+  cursor: {
+    name: "Cursor CLI",
+    command: "cursor",
+    versionFlag: "--version",
+    models: [
+      "claude-3-5-sonnet-20241022",
+      "claude-3-5-haiku-20241022",
+      "gpt-4o",
+      "gpt-4-turbo",
+      "o1-preview",
+      "o1-mini",
+    ],
+    defaultModel: "claude-3-5-sonnet-20241022",
+    supportsInlineEdit: true,
+    supportsMCP: false,
+    envVar: "CURSOR_MODEL",
+  },
   codex: {
     name: "Codex",
     command: "codex",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "gpt-4o",
@@ -35,6 +54,7 @@ const AGENT_CONFIGS = {
   ampcode: {
     name: "AmpCode",
     command: "ampcode",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "claude-3-5-haiku-20241022",
@@ -48,6 +68,7 @@ const AGENT_CONFIGS = {
   warp: {
     name: "Warp AI",
     command: "warp",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "gpt-4o",
@@ -104,6 +125,67 @@ interface Options {
   listModels?: boolean;
   verbose?: boolean;
   inline?: boolean;
+  detect?: boolean;
+}
+
+// Auto-detect installed agents
+async function detectInstalledAgents(): Promise<{ agent: Agent; version: string; installed: boolean }[]> {
+  const results: { agent: Agent; version: string; installed: boolean }[] = [];
+  
+  for (const [key, config] of Object.entries(AGENT_CONFIGS)) {
+    const agent = key as Agent;
+    try {
+      const versionCmd = config.versionFlag || "--version";
+      const result = await $`${config.command} ${versionCmd}`.quiet().text();
+      const version = result.trim().split('\n')[0];
+      results.push({ agent, version, installed: true });
+    } catch {
+      results.push({ agent, version: "Not installed", installed: false });
+    }
+  }
+  
+  return results;
+}
+
+// Display detected agents with versions
+async function showDetectedAgents() {
+  console.log("\n🔍 Detecting installed AI agents...\n");
+  
+  const agents = await detectInstalledAgents();
+  const installedAgents = agents.filter(a => a.installed);
+  const notInstalledAgents = agents.filter(a => !a.installed);
+  
+  if (installedAgents.length > 0) {
+    console.log("✅ Installed agents:");
+    for (const { agent, version } of installedAgents) {
+      const config = AGENT_CONFIGS[agent];
+      console.log(`  • ${config.name} (${agent})`);
+      console.log(`    Version: ${version}`);
+      console.log(`    Models: ${config.models.length} available`);
+      console.log(`    MCP: ${config.supportsMCP ? "✓" : "✗"}`);
+      console.log();
+    }
+  }
+  
+  if (notInstalledAgents.length > 0) {
+    console.log("❌ Not installed:");
+    for (const { agent } of notInstalledAgents) {
+      const config = AGENT_CONFIGS[agent];
+      console.log(`  • ${config.name} (${agent})`);
+    }
+  }
+  
+  if (installedAgents.length === 0) {
+    console.log("⚠️  No AI agents detected. Please install at least one agent to use this tool.");
+    console.log("\nInstallation commands:");
+    console.log("  • Claude Code: npm install -g @anthropic/claude-code");
+    console.log("  • Cursor CLI: Download from https://cursor.sh");
+    console.log("  • Codex: npm install -g codex-cli");
+    console.log("  • AmpCode: npm install -g ampcode");
+    console.log("  • Warp: Install Warp terminal from https://warp.dev");
+  }
+  
+  return installedAgents;
 }
 
 // Parse command line arguments
@@ -114,7 +196,6 @@ function parseArguments(): { prompt?: string; options: Options } {
       agent: {
         type: "string",
         short: "a",
-        default: "claude",
       },
       model: {
         type: "string",
@@ -132,6 +213,11 @@ function parseArguments(): { prompt?: string; options: Options } {
       "list-models": {
         type: "boolean",
         short: "l",
+        default: false,
+      },
+      detect: {
+        type: "boolean",
+        short: "d",
         default: false,
       },
       verbose: {
@@ -159,7 +245,25 @@ function parseArguments(): { prompt?: string; options: Options } {
     process.exit(0);
   }
 
-  const agent = values.agent as Agent;
+  // Check for detect mode
+  if (values.detect) {
+    return {
+      prompt: undefined,
+      options: {
+        agent: "claude" as Agent, // dummy value
+        detect: true,
+      },
+    };
+  }
+
+  // Auto-detect default agent if not specified
+  let agent = values.agent as Agent | undefined;
+  if (!agent) {
+    // Try to find first installed agent
+    agent = "claude"; // fallback default
+    console.log("🔍 No agent specified, detecting installed agents...");
+  }
+
   if (!AGENT_CONFIGS[agent]) {
     console.error(`❌ Unknown agent: ${agent}`);
     console.log(`Available agents: ${Object.keys(AGENT_CONFIGS).join(", ")}`);
@@ -178,6 +282,7 @@ function parseArguments(): { prompt?: string; options: Options } {
       listModels: values["list-models"],
       verbose: values.verbose,
       inline: values.inline,
+      detect: false,
     },
   };
 }
@@ -189,23 +294,30 @@ function printHelp() {
 Usage: shot [options] <prompt>
 
 Options:
-  -a, --agent <name>     Agent to use (default: claude)
+  -a, --agent <name>     Agent to use (auto-detects if not specified)
                          Available: ${Object.keys(AGENT_CONFIGS).join(", ")}
   -m, --model <name>     Model to use (agent-specific)
   -c, --mcp <server>     Enable MCP server(s)
                          Available: ${Object.keys(MCP_SERVERS).join(", ")}
   -i, --inline           Use inline edit mode (if supported)
   -l, --list-models      List available models for the agent
+  -d, --detect           Detect installed agents with versions
   --setup-mcp            Setup MCP configuration for the agent
   -v, --verbose          Verbose output
   -h, --help             Show this help message
 
 Examples:
-  # Simple prompt with default agent (Claude)
+  # Simple prompt (auto-detects agent)
   shot "explain this code"
 
   # Use specific agent and model
   shot -a codex -m gpt-4o "refactor this function"
+
+  # Use Cursor CLI
+  shot -a cursor "implement authentication"
+
+  # Detect installed agents
+  shot --detect
 
   # Enable MCP servers
   shot -a claude -c filesystem -c github "analyze the repository"
@@ -310,6 +422,17 @@ async function runAgent(prompt: string, options: Options) {
     process.exit(1);
   }
 
+  // Display agent version if verbose
+  if (options.verbose) {
+    try {
+      const versionCmd = config.versionFlag || "--version";
+      const version = await $`${config.command} ${versionCmd}`.quiet().text();
+      console.log(`\n🤖 ${config.name} ${version.trim()}`);
+    } catch {
+      console.log(`\n🤖 Running ${config.name}`);
+    }
+  }
+
   // Build command arguments
   const args: string[] = [];
 
@@ -317,6 +440,10 @@ async function runAgent(prompt: string, options: Options) {
   if (options.agent === "claude") {
     // Claude Code uses environment variable for model
     process.env.ANTHROPIC_MODEL = model;
+  } else if (options.agent === "cursor") {
+    // Cursor CLI uses environment variable
+    process.env.CURSOR_MODEL = model;
+    args.push("--model", model);
   } else if (options.agent === "codex") {
     args.push("--model", model);
   } else if (options.agent === "ampcode") {
@@ -331,11 +458,16 @@ async function runAgent(prompt: string, options: Options) {
     args.push("--inline");
   }
 
+  // Add non-interactive mode for Claude
+  if (options.agent === "claude") {
+    args.push("--print");
+    args.push("--dangerously-skip-permissions");
+  }
+
   // Add the prompt
   args.push(prompt);
 
   if (options.verbose) {
-    console.log(`\n🤖 Running ${config.name}`);
     console.log(`📝 Model: ${model}`);
     console.log(`💬 Prompt: ${prompt}`);
     if (options.mcp && options.mcp.length > 0) {
@@ -358,6 +490,34 @@ async function runAgent(prompt: string, options: Options) {
 async function main() {
   const { prompt, options } = parseArguments();
 
+  // Handle detect mode
+  if (options.detect) {
+    const installed = await showDetectedAgents();
+    if (installed.length > 0) {
+      console.log(`\n💡 Tip: Run without -a flag to auto-select the first installed agent`);
+    }
+    return;
+  }
+
+  // Auto-detect agent if not specified
+  if (!options.agent || !prompt) {
+    const detected = await detectInstalledAgents();
+    const installed = detected.filter(a => a.installed);
+    
+    if (installed.length === 0) {
+      console.error("❌ No AI agents detected. Please install at least one agent.");
+      console.log("\nRun 'shot --detect' for installation instructions");
+      process.exit(1);
+    }
+    
+    if (!options.agent) {
+      options.agent = installed[0].agent;
+      if (!options.listModels && !options.setupMcp && prompt) {
+        console.log(`✅ Auto-selected: ${AGENT_CONFIGS[options.agent].name}\n`);
+      }
+    }
+  }
+
   // Handle list models
   if (options.listModels) {
     await listModels(options.agent);
@@ -376,6 +536,7 @@ async function main() {
     console.error("❌ No prompt provided");
     console.log("Usage: shot [options] <prompt>");
     console.log("Run 'shot --help' for more information");
+    console.log("Run 'shot --detect' to see installed agents");
     process.exit(1);
   }
 

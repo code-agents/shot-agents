@@ -9,6 +9,7 @@ const AGENT_CONFIGS = {
   claude: {
     name: "Claude Code",
     command: "claude",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "claude-3-5-haiku-20241022",
@@ -24,9 +25,27 @@ const AGENT_CONFIGS = {
       info: "mcp info",
     },
   },
+  cursor: {
+    name: "Cursor CLI",
+    command: "cursor",
+    versionFlag: "--version",
+    models: [
+      "claude-3-5-sonnet-20241022",
+      "claude-3-5-haiku-20241022",
+      "gpt-4o",
+      "gpt-4-turbo",
+      "o1-preview",
+      "o1-mini",
+    ],
+    defaultModel: "claude-3-5-sonnet-20241022",
+    supportsInlineEdit: true,
+    supportsMCP: false,
+    envVar: "CURSOR_MODEL",
+  },
   codex: {
     name: "Codex",
     command: "codex",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "gpt-4o",
@@ -41,6 +60,7 @@ const AGENT_CONFIGS = {
   ampcode: {
     name: "AmpCode",
     command: "ampcode",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "claude-3-5-haiku-20241022",
@@ -54,6 +74,7 @@ const AGENT_CONFIGS = {
   warp: {
     name: "Warp AI",
     command: "warp",
+    versionFlag: "--version",
     models: [
       "claude-3-5-sonnet-20241022",
       "gpt-4o",
@@ -141,7 +162,7 @@ interface AgentSession {
 
 interface ParallelOptions {
   agents: Agent[];
-  models?: Record<Agent, string>;
+  models?: Partial<Record<Agent, string>>;
   mcpCombinations?: MCPServer[][];
   prompt: string;
   verbose?: boolean;
@@ -260,8 +281,21 @@ class TmuxManager {
       return;
     }
 
-    // Create new tmux session
-    await $`tmux new-session -d -s ${name} "${command}"`.quiet();
+    // Create new tmux session - don't quote the command so shell can parse it
+    await $`tmux new-session -d -s ${name} ${command}`.quiet();
+  }
+
+  static async createSessionWithArgs(name: string, command: string, args: string[]): Promise<void> {
+    // Check if tmux is installed
+    try {
+      await $`tmux -V`.quiet();
+    } catch {
+      console.warn("⚠️  Tmux not installed, running without session isolation");
+      return;
+    }
+
+    // Create new tmux session with proper argument handling
+    await $`tmux new-session -d -s ${name} ${command} ${args}`.quiet();
   }
 
   static async killSession(name: string) {
@@ -358,6 +392,15 @@ class AgentRunner {
   private sessions: AgentSession[] = [];
   private monitoring = false;
 
+  private async checkTmuxAvailable(): Promise<boolean> {
+    try {
+      await $`tmux -V`.quiet();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async runParallel(options: ParallelOptions): Promise<AgentSession[]> {
     const { agents, models, mcpCombinations, prompt, verbose, useJujutsu, setupDevServers } = options;
     
@@ -437,41 +480,131 @@ class AgentRunner {
       // Add model configuration
       if (session.agent === "claude") {
         process.env.ANTHROPIC_MODEL = session.model;
+      } else if (session.agent === "cursor") {
+        process.env.CURSOR_MODEL = session.model;
+        args.push("--model", session.model);
       } else {
         args.push("--model", session.model);
       }
 
-      // Add automation flags
-      args.push("--dangerously-skip-permissions");
+      // Add automation flags based on agent
+      if (session.agent === "claude") {
+        // Claude needs --print for non-interactive mode
+        args.push("--print");
+        args.push("--dangerously-skip-permissions");
+      } else if (session.agent === "cursor") {
+        // Cursor might use different automation flags
+        args.push("--no-confirm");
+      }
       
       // Add prompt
       args.push(prompt);
 
-      const command = `${config.command} ${args.join(" ")}`;
-
       if (verbose) {
-        console.log(`\n🚀 Starting ${session.agent} with model ${session.model}`);
-        console.log(`📝 Branch: ${session.branch}`);
+        // Get version
+        let version = "";
+        try {
+          const versionCmd = config.versionFlag || "--version";
+          const versionResult = await $`${config.command} ${versionCmd}`.quiet().text();
+          version = versionResult.trim().split('\n')[0];
+        } catch {
+          version = "unknown version";
+        }
+        
+        console.log(`\n🚀 Starting ${config.name} (${version})`);
+        console.log(`📝 Model: ${session.model}`);
+        console.log(`🌳 Branch: ${session.branch}`);
         console.log(`🔌 MCP: ${session.mcpServers.join(", ") || "none"}`);
         if (session.port) {
           console.log(`🌐 Dev server port: ${session.port}`);
         }
       }
 
-      // Run in tmux session
-      await TmuxManager.createSession(session.tmuxSession, command);
-
-      // Wait for completion (simplified - in real implementation would monitor tmux)
-      const startTime = Date.now();
-      const timeout = 300000; // 5 minutes timeout
+      // Run directly without tmux for better error capture
+      // Check if we should use tmux
+      const useTmux = await this.checkTmuxAvailable();
       
-      while (Date.now() - startTime < timeout) {
-        await Bun.sleep(1000);
-        const output = await TmuxManager.getSessionOutput(session.tmuxSession);
+      if (useTmux) {
+        // Run in tmux session - pass command and args separately for proper escaping
+        await TmuxManager.createSessionWithArgs(session.tmuxSession, config.command, args);
         
-        // Check if agent completed (simplified check)
-        if (output.includes("Task completed") || output.includes("Done")) {
-          break;
+        // Wait for completion with better monitoring
+        const startTime = Date.now();
+        const timeout = 300000; // 5 minutes timeout
+        let lastOutputLength = 0;
+        let noChangeCount = 0;
+        
+        while (Date.now() - startTime < timeout) {
+          await Bun.sleep(2000); // Check every 2 seconds
+          
+          try {
+            const output = await TmuxManager.getSessionOutput(session.tmuxSession);
+            session.output = output;
+            
+            // Check if output has stopped changing (likely done)
+            if (output.length === lastOutputLength) {
+              noChangeCount++;
+              if (noChangeCount > 5) { // No change for 10 seconds
+                break;
+              }
+            } else {
+              noChangeCount = 0;
+              lastOutputLength = output.length;
+            }
+            
+            // Check for common completion indicators
+            const lowerOutput = output.toLowerCase();
+            if (lowerOutput.includes("done!") || 
+                lowerOutput.includes("completed") ||
+                lowerOutput.includes("finished") ||
+                lowerOutput.includes("✓") ||
+                lowerOutput.includes("✅")) {
+              break;
+            }
+          } catch (e) {
+            // Session might have ended
+            break;
+          }
+        }
+        
+        // Get final output
+        try {
+          session.output = await TmuxManager.getSessionOutput(session.tmuxSession);
+        } catch {
+          // Session ended, that's ok
+        }
+      } else {
+        // Run directly for better debugging
+        try {
+          if (verbose) {
+            console.log(`📟 Executing: ${config.command} with args:`, args);
+          }
+          
+          // Use proper shell command with array spreading
+          const result = await $`${config.command} ${args}`.text();
+          session.output = result;
+          
+          if (verbose && session.output) {
+            console.log(`📄 Output: ${session.output.substring(0, 200)}...`);
+          }
+        } catch (cmdError: any) {
+          session.error = `Command failed: ${cmdError.message || cmdError}`;
+          if (cmdError.exitCode !== undefined) {
+            session.error += `\nExit code: ${cmdError.exitCode}`;
+          }
+          if (cmdError.stderr) {
+            session.error += `\nStderr: ${cmdError.stderr.toString()}`;
+          }
+          if (cmdError.stdout) {
+            session.error += `\nStdout: ${cmdError.stdout.toString()}`;
+          }
+          if (verbose) {
+            console.error(`❌ Command execution error:`);
+            console.error(`   Command: ${config.command}`);
+            console.error(`   Args:`, args);
+            console.error(`   Error:`, cmdError);
+          }
+          throw new Error(session.error);
         }
       }
 
@@ -606,7 +739,7 @@ function parseArguments() {
       jujutsu: {
         type: "boolean",
         short: "j",
-        default: true,
+        default: false, // Temporarily disable for debugging
       },
       "dev-servers": {
         type: "boolean",
@@ -653,7 +786,7 @@ function parseArguments() {
   const agents = (values.agents || ["claude"]) as Agent[];
   
   // Parse models
-  const models: Record<Agent, string> = {};
+  const models: Partial<Record<Agent, string>> = {};
   if (values.models) {
     const modelList = values.models as string[];
     agents.forEach((agent, i) => {
